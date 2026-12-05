@@ -9,6 +9,7 @@ REQUIRED = (
     'GMAIL_USER',
     'GMAIL_APP_PASSWORD',
 )
+LOG_LEVELS = ('DEBUG', 'INFO', 'WARNING', 'ERROR')
 
 
 class ConfigError(Exception):
@@ -69,6 +70,11 @@ def load(env=None) -> Config:
     else:
         timeout = _int(env, 'BROWSER_TIMEOUT_MS', 30000, minimum=1000) / 1000
 
+    log_level = (env.get('LOG_LEVEL', '').strip() or Config.log_level).upper()
+    if log_level not in LOG_LEVELS:
+        # logging would raise on it at start-up: a crash loop, not a message.
+        raise ConfigError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}, got {log_level!r}")
+
     return Config(
         username=env['PARTAGE_USERNAME'].strip(),
         password=env['PARTAGE_PASSWORD'],
@@ -81,7 +87,7 @@ def load(env=None) -> Config:
         poll_interval=_int(env, 'POLL_INTERVAL_SECONDS', Config.poll_interval, minimum=30),
         http_timeout=timeout,
         db_path=env.get('DB_PATH', '').strip() or Config.db_path,
-        log_level=(env.get('LOG_LEVEL', '').strip() or Config.log_level).upper(),
+        log_level=log_level,
         subject_prefix=env.get('SUBJECT_PREFIX', Config.subject_prefix).strip(),
         max_attempts=_int(env, 'MAX_ATTEMPTS', Config.max_attempts, minimum=1),
     )

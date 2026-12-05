@@ -118,6 +118,7 @@ def main(argv=None) -> int:
                           exc_info=failures == 1)
                 client.close()  # start the next attempt from a clean login
 
+            client.release()
             if once:
                 return 0 if failures == 0 else 1
             stop.wait(delay)

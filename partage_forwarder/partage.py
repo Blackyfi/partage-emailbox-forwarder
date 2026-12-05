@@ -22,7 +22,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from . import __version__
-from .rawmail import looks_like_rfc822
+from .rawmail import looks_like_rfc822, one_line
 
 log = logging.getLogger(__name__)
 
@@ -157,24 +157,25 @@ class PartageClient:
         sent_password = False
 
         for _ in range(MAX_LOGIN_STEPS):
+            forms = [f for f in parse_forms(resp.text) if f.fields or f.buttons]
+            form = next((f for f in forms if f.wants_password), forms[0] if forms else None)
+
+            # Being shown the password form a second time means CAS turned
+            # the first attempt down. CAS answers that with HTTP 401, so this
+            # must be checked before the status, or a wrong password would be
+            # retried (and the account locked) like any passing HTTP error.
+            if sent_password and ((form and form.wants_password) or resp.status_code == 401):
+                raise BadCredentials(
+                    'CAS rejected the username/password - check PARTAGE_USERNAME '
+                    '(your CAS login, not an email address) and PARTAGE_PASSWORD')
             resp.raise_for_status()
             if self._logged_in(s, resp):
                 self._session = s
                 log.info('Logged in to Partage as %s', self.cfg.username)
                 return
-
-            forms = [f for f in parse_forms(resp.text) if f.fields or f.buttons]
-            if not forms:
+            if form is None:
                 raise LoginError(f'Login stalled on a page without a form: {resp.url}')
-            form = next((f for f in forms if f.wants_password), forms[0])
-
             if form.wants_password:
-                # Being shown the password form a second time means CAS
-                # turned the first attempt down.
-                if sent_password:
-                    raise BadCredentials(
-                        'CAS rejected the username/password - check PARTAGE_USERNAME '
-                        '(your CAS login, not an email address) and PARTAGE_PASSWORD')
                 sent_password = True
 
             creds = {'username': self.cfg.username, 'password': self.cfg.password}
@@ -228,8 +229,8 @@ class PartageClient:
                 conversation_id=str(m.get('cid', '')),
                 received=m.get('d', 0) / 1000,
                 unread='u' in m.get('f', ''),
-                subject=m.get('su', ''),
-                sender=sender,
+                subject=one_line(m.get('su', '')),
+                sender=one_line(sender),
             ))
         return sorted(summaries, key=lambda s: s.received)
 
@@ -244,6 +245,14 @@ class PartageClient:
                 f'Partage returned something other than a mail for message {msg_id} '
                 f'({resp.headers.get("content-type")})')
         return resp.content
+
+    def release(self):
+        """Drop pooled connections between polls, keeping the login. Partage
+        closes idle keep-alive connections long before the next poll, so
+        reusing one only costs a failed request, a retry and a log warning."""
+        if self._session is not None:
+            for adapter in self._session.adapters.values():
+                adapter.close()
 
     def close(self):
         if self._session is not None:

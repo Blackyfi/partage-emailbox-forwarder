@@ -86,3 +86,14 @@ def test_no_prefix(cfg):
 
 def test_html_to_text():
     assert html_to_text('<style>x{}</style><p>a&nbsp;b</p><p>c<br>d</p>') == 'a b\n\nc\nd'
+
+
+def test_encoded_newlines_in_headers_cannot_break_the_forward(cfg):
+    import base64
+    from partage_forwarder.rawmail import parse
+    enc = base64.b64encode('Hello\r\nBcc: evil@x.com'.encode()).decode()
+    raw = (f'From: Sarah <s@x.fr>\r\nSubject: =?utf-8?b?{enc}?=\r\n'
+           f'Reply-To: =?utf-8?b?{enc}?= <r@x.fr>\r\n\r\nbody\r\n').encode()
+    msg = build_message(parse(raw, 'msg:1'), cfg)
+    assert str(msg['Subject']) == '[Partage] Hello Bcc: evil@x.com'
+    assert msg['Bcc'] is None

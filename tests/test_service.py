@@ -6,7 +6,7 @@ from email.parser import BytesParser
 import pytest
 
 from partage_forwarder import service
-from partage_forwarder.partage import MessageGone, Summary
+from partage_forwarder.partage import BadCredentials, MessageGone, Summary
 from partage_forwarder.service import Forwarder, Transient
 from partage_forwarder.store import Store
 
@@ -164,3 +164,41 @@ def test_search_window_covers_downtime(cfg):
     fwd.run_cycle()
     assert client.queries == [
         '(in:inbox) after:-7day', '(in:inbox) after:-27day', '(in:inbox) after:-60day']
+
+
+def test_vanished_message_that_stays_listed_is_eventually_given_up(cfg):
+    store = Store(':memory:')
+    client = FakeClient([summary(1)])
+    client.broken['1'] = MessageGone('1')
+    fwd = Forwarder(cfg, client, store)
+    for _ in range(cfg.max_attempts):
+        fwd.run_cycle()
+    assert subjects() == ['[Partage] Could not forward: subject 1']
+    assert fwd.run_cycle().failed == 0
+
+
+def test_login_failure_mid_batch_is_not_held_against_messages(cfg):
+    store = Store(':memory:')
+    client = FakeClient([summary(1), summary(2)])
+    client.broken['1'] = BadCredentials('rejected')
+    fwd = Forwarder(cfg, client, store)
+    for _ in range(cfg.max_attempts + 1):
+        with pytest.raises(BadCredentials):
+            fwd.run_cycle()
+    del client.broken['1']
+    assert fwd.run_cycle().forwarded == 2
+
+
+@pytest.mark.parametrize('exc', [
+    smtplib.SMTPDataError(550, b'5.4.5 Daily user sending limit exceeded'),
+    smtplib.SMTPRecipientsRefused({'me@gmail.com': (550, b'no such user')}),
+])
+def test_account_level_smtp_errors_are_not_held_against_messages(cfg, exc):
+    store = Store(':memory:')
+    FakeMailer.fail_send = {'subject 1': exc}
+    fwd = Forwarder(cfg, FakeClient([summary(1)]), store)
+    for _ in range(cfg.max_attempts + 1):
+        with pytest.raises(Transient):
+            fwd.run_cycle()
+    FakeMailer.fail_send = {}
+    assert fwd.run_cycle().forwarded == 1

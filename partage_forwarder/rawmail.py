@@ -100,12 +100,22 @@ def _leaves(part):
         yield part
 
 
+_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f]')
+
+
+def one_line(value: str) -> str:
+    """A header value safe to copy into a new header. An encoded word
+    (=?utf-8?b?...?=) can decode to CR/LF, which the email package then
+    refuses in any header we set, so the message could never be built."""
+    return ' '.join(_CONTROL_RE.sub(' ', value or '').split())
+
+
 def _header(msg, name: str) -> str:
     try:
         value = msg[name]
     except Exception:
         return ''  # a header too broken to parse is no worse than a missing one
-    return str(value).strip() if value is not None else ''
+    return one_line(str(value)) if value is not None else ''
 
 
 def _date(msg) -> datetime | None:

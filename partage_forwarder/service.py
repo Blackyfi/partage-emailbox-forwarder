@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .mailer import Mailer, build_failure_notice, build_message
-from .partage import MessageGone, PartageClient, Summary
+from .partage import LoginError, MessageGone, PartageClient, Summary
 from .rawmail import parse
 from .store import FAILED, FORWARDED, SEEDED, Store
 
@@ -38,13 +38,24 @@ def key(summary: Summary) -> str:
     return f'msg:{summary.id}'
 
 
+def _blames_setup(exc: Exception) -> bool:
+    """Errors about the account or configuration, not about this message:
+    every message would hit them, so none may be counted against one."""
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return True  # the recipient is FORWARD_TO, the same for every message
+    if isinstance(exc, (smtplib.SMTPDataError, smtplib.SMTPSenderRefused)):
+        # Gmail's daily sending limit is a 550 5.4.5, a 5xx about the account.
+        text = exc.smtp_error
+        text = (text.decode(errors='replace') if isinstance(text, bytes) else str(text)).lower()
+        return '5.4.5' in text or 'limit exceeded' in text or 'quota' in text
+    return False
+
+
 def _is_transient(exc: Exception) -> bool:
     # Gmail answers a rejected message with a 5xx and a rate limit or hiccup
     # with a 4xx. Only the former is a property of the message itself.
     if isinstance(exc, (smtplib.SMTPDataError, smtplib.SMTPSenderRefused)):
         return exc.smtp_code < 500
-    if isinstance(exc, smtplib.SMTPRecipientsRefused):
-        return False
     # Network trouble, SMTP login failures, HTTP 5xx from Partage... all of
     # these are OSError subclasses (requests and smtplib errors included).
     return isinstance(exc, OSError)
@@ -121,9 +132,22 @@ class Forwarder:
                 try:
                     self._forward_one(summary, mailer)
                     result.forwarded += 1
-                except MessageGone:
-                    log.info('Message %s disappeared before it could be fetched; skipping', summary.id)
+                except LoginError:
+                    # The session, not the message: a rejected password must
+                    # reach the main loop's long pause rather than be tried
+                    # again for every message still pending.
+                    raise
+                except MessageGone as exc:
+                    # Normally deleted between listing and download, so it is
+                    # not listed again. Counted all the same, so one that stays
+                    # listed but cannot be fetched ends with a notice instead
+                    # of being retried forever.
+                    log.info('Message %s disappeared before it could be fetched', summary.id)
+                    result.failed += 1
+                    self._record_failure(summary, exc, mailer)
                 except Exception as exc:
+                    if _blames_setup(exc):
+                        raise Transient(f'{type(exc).__name__}: {exc}') from exc
                     # Counted even when it looks like a network blip, so one
                     # message that reliably breaks the connection cannot
                     # hold up everything behind it forever.

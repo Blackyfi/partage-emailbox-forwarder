@@ -77,8 +77,8 @@ docker compose run --rm forwarder python -m partage_forwarder --dry-run /data/pr
   anything that arrived in the meantime.
 - **Failures:** a message that fails is retried on later polls. After `MAX_ATTEMPTS` failures
   it is skipped, and you get a short "could not forward" email with its sender and subject.
-  Connection problems (Partage or Gmail down, Wi-Fi gone) don't count as attempts. The
-  forwarder just backs off and tries again.
+  Connection and account problems (Partage or Gmail down, Wi-Fi gone, Gmail's daily
+  sending limit) don't count as attempts. The forwarder just backs off and tries again.
 - **Wrong password:** if CAS rejects the password, the forwarder pauses for 6 hours instead
   of retrying every few minutes, which could get the account locked. Fix `.env` and run
   `docker compose up -d` to retry right away.

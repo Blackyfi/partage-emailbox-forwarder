@@ -35,3 +35,9 @@ def test_bad_numbers_are_rejected():
 
 def test_empty_subject_prefix_is_allowed():
     assert load(dict(BASE_ENV, SUBJECT_PREFIX='')).subject_prefix == ''
+
+
+def test_unknown_log_level_is_rejected():
+    assert load(dict(BASE_ENV, LOG_LEVEL='debug')).log_level == 'DEBUG'
+    with pytest.raises(ConfigError, match='LOG_LEVEL'):
+        load(dict(BASE_ENV, LOG_LEVEL='verbose'))

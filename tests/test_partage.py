@@ -148,3 +148,40 @@ def test_expired_session_logs_in_again(cfg, sso):
 def test_fetch_raw_missing_message(cfg, sso):
     with pytest.raises(partage.MessageGone):
         PartageClient(cfg).fetch_raw('404')
+
+
+def test_password_rejected_with_http_401_is_bad_credentials(cfg, sso):
+    sso.password = 'other'
+    original = sso.post
+
+    def post(url, data=None, timeout=None):
+        resp = original(url, data, timeout)
+        if url == 'https://cas.example/login' and resp.text == CAS_PAGE:
+            resp.status_code = 401
+        return resp
+    sso.post = post
+    with pytest.raises(BadCredentials):
+        PartageClient(cfg).login()
+
+
+def test_search_flattens_newlines_in_subject_and_sender(cfg, sso, monkeypatch):
+    client = PartageClient(cfg)
+    real_get = sso.get
+
+    def get(url, params=None, timeout=None, allow_redirects=True):
+        if params and 'query' in params:
+            return FakeResponse(url, json.dumps({'m': [
+                {'id': '1', 'd': 1000, 'su': 'a\r\nb', 'e': [{'t': 'f', 'p': 'x\ny'}]}]}))
+        return real_get(url, params, timeout, allow_redirects)
+    sso.get = get
+    (hit,) = client.search('in:inbox')
+    assert hit.subject == 'a b' and hit.sender == 'x y'
+
+
+def test_release_keeps_the_login_but_drops_connections(cfg):
+    client = PartageClient(cfg)
+    client._session = client._new_session()
+    client._session.cookies.set(partage.AUTH_COOKIE, 't', domain='partage.bordeaux-inp.fr')
+    client.release()
+    assert client._session.cookies.get(partage.AUTH_COOKIE) == 't'
+    assert all(not a.poolmanager.pools for a in client._session.adapters.values())

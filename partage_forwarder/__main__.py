@@ -8,8 +8,6 @@ import time
 
 from . import __version__
 from .config import ConfigError, load
-from .partage import BadCredentials, PartageClient
-from .service import Forwarder
 from .store import Store
 
 log = logging.getLogger('partage_forwarder')
@@ -77,6 +75,11 @@ def main(argv=None) -> int:
         return _healthcheck(cfg)
     if args.status:
         return _status(cfg)
+
+    # Imported here, not at the top: the health check runs every few minutes
+    # and needs none of requests or the email package.
+    from .partage import BadCredentials, PartageClient
+    from .service import Forwarder
 
     _setup_logging(cfg.log_level)
     once = args.once or bool(args.dry_run)

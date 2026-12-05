@@ -97,3 +97,19 @@ def test_encoded_newlines_in_headers_cannot_break_the_forward(cfg):
     msg = build_message(parse(raw, 'msg:1'), cfg)
     assert str(msg['Subject']) == '[Partage] Hello Bcc: evil@x.com'
     assert msg['Bcc'] is None
+
+
+def test_gmail_certificate_is_verified(cfg, monkeypatch):
+    import ssl
+    seen = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None, context=None):
+            seen['context'] = context
+
+        def login(self, user, password):
+            pass
+    monkeypatch.setattr(mailer.smtplib, 'SMTP_SSL', FakeSMTP)
+    mailer.Mailer(cfg).connect()
+    ctx = seen['context']
+    assert ctx is not None and ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname

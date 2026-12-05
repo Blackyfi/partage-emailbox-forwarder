@@ -6,7 +6,7 @@ from email.parser import BytesParser
 import pytest
 
 from partage_forwarder import service
-from partage_forwarder.partage import BadCredentials, MessageGone, Summary
+from partage_forwarder.partage import BadCredentials, MessageGone, MessageTooLarge, Summary
 from partage_forwarder.service import Forwarder, Transient
 from partage_forwarder.store import Store
 
@@ -202,3 +202,30 @@ def test_account_level_smtp_errors_are_not_held_against_messages(cfg, exc):
             fwd.run_cycle()
     FakeMailer.fail_send = {}
     assert fwd.run_cycle().forwarded == 1
+
+
+def test_oversized_message_gets_a_notice_at_once(cfg):
+    store = Store(':memory:')
+    client = FakeClient([summary(1), summary(2)])
+    client.broken['1'] = MessageTooLarge('1', 90_000_000)
+    fwd = Forwarder(cfg, client, store)
+    result = fwd.run_cycle()
+    assert (result.forwarded, result.failed) == (1, 1)
+    assert subjects() == ['[Partage] Could not forward: subject 1', '[Partage] subject 2']
+    assert 'too large' in FakeMailer.sent[0].get_content()
+    assert fwd.run_cycle().failed == 0
+
+
+def test_message_that_kills_the_process_is_eventually_given_up(cfg):
+    store = Store(':memory:')
+    client = FakeClient([summary(1), summary(2)])
+
+    class Killed(BaseException):
+        """Stands in for the kernel's OOM kill: no except clause sees it."""
+    client.broken['1'] = Killed()
+    for _ in range(cfg.max_attempts):
+        with pytest.raises(Killed):
+            Forwarder(cfg, client, store).run_cycle()  # a fresh process each time
+    result = Forwarder(cfg, client, store).run_cycle()
+    assert (result.forwarded, result.failed) == (1, 1)
+    assert subjects() == ['[Partage] Could not forward: subject 1', '[Partage] subject 2']

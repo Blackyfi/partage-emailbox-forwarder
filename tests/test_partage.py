@@ -51,6 +51,19 @@ class FakeResponse:
         self.content = content if content is not None else text.encode()
         self.headers = headers or {}
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def close(self):
+        pass
+
+    def iter_content(self, size):
+        for i in range(0, len(self.content), size):
+            yield self.content[i:i + size]
+
     def raise_for_status(self):
         if self.status_code >= 400:
             raise partage.requests.HTTPError(self.status_code)
@@ -70,7 +83,7 @@ class FakeSSO:
         self.api_calls = 0
         self.expire_next_api_call = False
 
-    def get(self, url, params=None, timeout=None, allow_redirects=True):
+    def get(self, url, params=None, timeout=None, allow_redirects=True, stream=False):
         self.requests.append(('GET', url, params))
         if '/service/home/' in url:
             self.api_calls += 1
@@ -168,7 +181,7 @@ def test_search_flattens_newlines_in_subject_and_sender(cfg, sso, monkeypatch):
     client = PartageClient(cfg)
     real_get = sso.get
 
-    def get(url, params=None, timeout=None, allow_redirects=True):
+    def get(url, params=None, timeout=None, allow_redirects=True, stream=False):
         if params and 'query' in params:
             return FakeResponse(url, json.dumps({'m': [
                 {'id': '1', 'd': 1000, 'su': 'a\r\nb', 'e': [{'t': 'f', 'p': 'x\ny'}]}]}))
@@ -185,3 +198,22 @@ def test_release_keeps_the_login_but_drops_connections(cfg):
     client.release()
     assert client._session.cookies.get(partage.AUTH_COOKIE) == 't'
     assert all(not a.poolmanager.pools for a in client._session.adapters.values())
+
+
+def test_oversized_message_is_not_downloaded(cfg, sso, monkeypatch):
+    monkeypatch.setattr(partage, 'MAX_MESSAGE_BYTES', 10)
+    with pytest.raises(partage.MessageTooLarge):
+        PartageClient(cfg).fetch_raw('5')  # 37 bytes, no Content-Length
+
+
+def test_password_is_only_sent_back_to_cas_over_https(cfg, sso):
+    original = sso.get
+
+    def get(url, params=None, timeout=None, allow_redirects=True, stream=False):
+        resp = original(url, params, timeout, allow_redirects, stream)
+        resp.text = resp.text.replace('action="login"', 'action="http://cas.example/login"')
+        return resp
+    sso.get = get
+    with pytest.raises(partage.LoginError, match='Refusing'):
+        PartageClient(cfg).login()
+    assert not any(m == 'POST' for m, _, _ in sso.requests)

@@ -64,6 +64,12 @@ class Store:
         return self._db.execute(
             'SELECT attempts FROM failures WHERE msg_id = ?', (msg_id,)).fetchone()[0]
 
+    def failure(self, msg_id: str) -> tuple:
+        """(attempts so far, last error) for a message; (0, '') if none."""
+        row = self._db.execute(
+            'SELECT attempts, last_error FROM failures WHERE msg_id = ?', (msg_id,)).fetchone()
+        return (row[0], row[1] or '') if row else (0, '')
+
     def get_meta(self, key: str, default=None):
         row = self._db.execute('SELECT value FROM meta WHERE key = ?', (key,)).fetchone()
         return row[0] if row else default

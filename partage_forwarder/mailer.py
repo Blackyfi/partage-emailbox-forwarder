@@ -2,6 +2,7 @@
 import logging
 import re
 import smtplib
+import ssl
 from email.message import EmailMessage
 from email.utils import format_datetime, formataddr, formatdate, getaddresses, make_msgid
 from html import escape, unescape
@@ -179,8 +180,10 @@ def build_message(mail: Mail, cfg) -> EmailMessage:
     return msg
 
 
-def build_failure_notice(summary, error: Exception, cfg) -> EmailMessage:
+def build_failure_notice(summary, error: str, cfg, why: str = '') -> EmailMessage:
     """A short heads-up for a message that could not be forwarded at all."""
+    why = why or (f'could not be forwarded after {cfg.max_attempts} attempts, '
+                  f'so it will not be retried')
     msg = EmailMessage()
     subject = summary.subject or '(no subject)'
     msg['Subject'] = f'{cfg.subject_prefix} Could not forward: {subject}'.strip()
@@ -189,11 +192,10 @@ def build_failure_notice(summary, error: Exception, cfg) -> EmailMessage:
     msg['Date'] = formatdate(localtime=True)
     msg['Auto-Submitted'] = 'auto-generated'
     msg.set_content(
-        f'A message in your Partage mailbox could not be forwarded after '
-        f'{cfg.max_attempts} attempts, so it will not be retried.\n\n'
+        f'A message in your Partage mailbox {why}.\n\n'
         f'From:    {summary.sender}\n'
         f'Subject: {subject}\n'
-        f'Error:   {type(error).__name__}: {error}\n\n'
+        f'Error:   {error}\n\n'
         f'Read it in Partage: {cfg.partage_url}\n'
     )
     return msg
@@ -214,7 +216,11 @@ class Mailer:
 
     def connect(self):
         if self._smtp is None:
-            smtp = smtplib.SMTP_SSL(self.cfg.smtp_host, self.cfg.smtp_port, timeout=60)
+            # smtplib verifies nothing unless given a context: without one,
+            # anyone on the network path could pose as Gmail and collect the
+            # app password and every forwarded message.
+            smtp = smtplib.SMTP_SSL(self.cfg.smtp_host, self.cfg.smtp_port, timeout=60,
+                                    context=ssl.create_default_context())
             try:
                 smtp.login(self.cfg.gmail_user, self.cfg.gmail_password)
             except Exception:

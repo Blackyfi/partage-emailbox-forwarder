@@ -15,7 +15,8 @@ There's no browser involved, so it runs comfortably on a Raspberry Pi in about 2
 - **Reply:** goes to the original author (or to the list, if the list asks for that)
 - **Threads:** replies in the same conversation are grouped together, as in Partage
 - **Large attachments:** if a message is over Gmail's 25 MB limit, the largest attachments
-  are left out and named in the banner so you know to open the mail in Partage
+  are left out and named in the banner so you know to open the mail in Partage. A message
+  over 40 MB isn't downloaded at all; you get a short "could not forward" email instead
 
 ## Setup
 
@@ -28,6 +29,10 @@ cd partage-emailbox-forwarder
 cp .env.example .env    # then fill it in
 docker compose up -d --build
 ```
+
+The container runs as uid 1000, not root, so `data/` must be writable by uid 1000 (the
+first user on most Linux systems and on a Raspberry Pi). Coming from a version that ran
+as root, or if your user has another uid, run `sudo chown -R 1000:1000 data` once.
 
 ### Configuration (`.env`)
 

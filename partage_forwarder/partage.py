@@ -31,6 +31,11 @@ MAX_LOGIN_STEPS = 10
 # Zimbra answers an expired session on the REST endpoint by bouncing the
 # request back into the SSO chain (a redirect) or with a plain 401.
 SESSION_EXPIRED = {301, 302, 303, 307, 308, 401}
+# Holding, parsing and re-encoding a message takes about seven times its raw
+# size in memory, and anything this large would lose its attachments to
+# Gmail's 25 MB limit anyway. Larger messages are not downloaded at all: one
+# would get the forwarder killed for lack of memory on every poll.
+MAX_MESSAGE_BYTES = 40 * 1000 * 1000
 
 
 class LoginError(Exception):
@@ -44,6 +49,15 @@ class BadCredentials(LoginError):
 
 class MessageGone(Exception):
     """The message was deleted or moved between listing and download."""
+
+
+class MessageTooLarge(Exception):
+    """The message is over MAX_MESSAGE_BYTES."""
+
+    def __init__(self, msg_id: str, size: int):
+        super().__init__(f'message {msg_id} is over {size / 1e6:.0f} MB; '
+                         f'the forwarder handles up to {MAX_MESSAGE_BYTES / 1e6:.0f} MB')
+        self.size = size
 
 
 @dataclass(frozen=True)
@@ -186,6 +200,11 @@ class PartageClient:
 
             url = urljoin(resp.url, form.action or resp.url)
             host = urlsplit(url).hostname
+            if form.wants_password and (urlsplit(url).scheme != 'https'
+                                        or host != urlsplit(resp.url).hostname):
+                # CAS posts the password back to itself over HTTPS. Anything
+                # else (a downgrade, a form pointing elsewhere) gets nothing.
+                raise LoginError(f'Refusing to send the password to {urlsplit(url).scheme}://{host}')
             log.debug('Login step: %s %s', form.method.upper(), host)
             if form.method == 'post':
                 resp = s.post(url, data=data, timeout=timeout)
@@ -194,15 +213,16 @@ class PartageClient:
 
         raise LoginError(f'Login did not finish after {MAX_LOGIN_STEPS} steps (last page: {resp.url})')
 
-    def _rest(self, params: dict) -> requests.Response:
+    def _rest(self, params: dict, stream: bool = False) -> requests.Response:
         url = f'{self.cfg.partage_base}/service/home/~/'
         for attempt in (1, 2):
             if self._session is None:
                 self.login()
             resp = self._session.get(
-                url, params=params, timeout=self.cfg.http_timeout, allow_redirects=False)
+                url, params=params, timeout=self.cfg.http_timeout, allow_redirects=False, stream=stream)
             if resp.status_code not in SESSION_EXPIRED:
                 return resp
+            resp.close()
             log.info('Partage session expired (HTTP %s) - logging in again', resp.status_code)
             self._session = None
         raise LoginError('Partage rejected a session it had just issued')
@@ -236,15 +256,25 @@ class PartageClient:
 
     def fetch_raw(self, msg_id: str) -> bytes:
         """The message exactly as it was received, as RFC 822 bytes."""
-        resp = self._rest({'id': msg_id})
-        if resp.status_code == 404:
-            raise MessageGone(msg_id)
-        resp.raise_for_status()
-        if not looks_like_rfc822(resp.content):
+        with self._rest({'id': msg_id}, stream=True) as resp:
+            if resp.status_code == 404:
+                raise MessageGone(msg_id)
+            resp.raise_for_status()
+            declared = int(resp.headers.get('content-length') or 0)
+            if declared > MAX_MESSAGE_BYTES:
+                raise MessageTooLarge(msg_id, declared)
+            chunks, size = [], 0
+            for chunk in resp.iter_content(1 << 20):
+                size += len(chunk)
+                if size > MAX_MESSAGE_BYTES:
+                    raise MessageTooLarge(msg_id, size)
+                chunks.append(chunk)
+            content_type = resp.headers.get('content-type')
+        raw = b''.join(chunks)
+        if not looks_like_rfc822(raw):
             raise ValueError(
-                f'Partage returned something other than a mail for message {msg_id} '
-                f'({resp.headers.get("content-type")})')
-        return resp.content
+                f'Partage returned something other than a mail for message {msg_id} ({content_type})')
+        return raw
 
     def release(self):
         """Drop pooled connections between polls, keeping the login. Partage
